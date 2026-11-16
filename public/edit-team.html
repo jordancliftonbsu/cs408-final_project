@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FantasyLoL - Edit Team</title>
+
+    <!-- Bootstrap 5 CSS CDN (base framework) -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <!-- Shared custom dark theme (must load after Bootstrap) -->
+    <link href="/css/styles.css" rel="stylesheet">
+
+    <!-- Shared header/footer loader -->
+    <script src="/js/layout.js" defer></script>
+</head>
+<body class="min-vh-100 d-flex flex-column">
+
+    <div data-include="header"></div>
+
+    <main class="container py-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+            <h1 class="mb-0">Edit Team</h1>
+            <a class="btn btn-outline-accent d-none" id="return-btn" href="/my-leagues">Return to League</a>
+        </div>
+        <p class="text-muted mb-3" id="team-subtitle">&nbsp;</p>
+
+        <!-- Shown instead of the editor when it can't be used (logged out, not in the league, ...) -->
+        <div class="card-dark panel-empty d-none" id="blocked">
+            <p class="mb-3" id="blocked-message"></p>
+            <a class="btn btn-accent" id="blocked-link" href="/my-leagues">My Leagues</a>
+        </div>
+
+        <div id="editor" class="d-none">
+            <div class="card-dark p-3 mb-3 d-none" id="locked-note" role="status">
+                This league has started, so teams can no longer be changed.
+            </div>
+
+            <section class="card-dark p-3 p-md-4" aria-labelledby="team-heading">
+                <h2 class="section-heading h4 mb-0" id="team-heading">Your Team</h2>
+                <div class="roster-row roster-row-6" id="team-row"></div>
+            </section>
+
+            <section class="mt-4" aria-labelledby="players-heading">
+                <h2 class="section-heading h4" id="players-heading">Pro Players</h2>
+
+                <form id="filter-form" class="card-dark form-dark p-3 mb-3" novalidate>
+                    <div class="row g-3 align-items-end">
+                        <div class="col-md-3">
+                            <label for="f-position" class="form-label">Position</label>
+                            <select class="form-select" id="f-position">
+                                <option value="" selected>Any</option>
+                                <option value="Top">Top</option>
+                                <option value="Jungle">Jungle</option>
+                                <option value="Mid">Mid</option>
+                                <option value="Bot">ADC</option>
+                                <option value="Support">Support</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label for="f-region" class="form-label">Region</label>
+                            <select class="form-select" id="f-region">
+                                <option value="" selected>Any</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label for="f-name" class="form-label">Name</label>
+                            <input type="text" class="form-control" id="f-name" maxlength="100"
+                                   placeholder="Overrides position and region">
+                        </div>
+                        <div class="col-md-2">
+                            <button type="submit" class="btn btn-accent w-100">Filter</button>
+                        </div>
+                    </div>
+                </form>
+
+                <div class="form-message mb-2" id="action-message" role="status"></div>
+
+                <div class="table-responsive">
+                    <table class="stats-table is-striped mt-0">
+                        <thead>
+                            <tr>
+                                <th>Player</th>
+                                <th>Position</th>
+                                <th>Team</th>
+                                <th><span class="visually-hidden">Draft</span></th>
+                            </tr>
+                        </thead>
+                        <tbody id="players-body" aria-live="polite">
+                            <tr><td colspan="4" class="state-cell">Loading players...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <div data-include="footer"></div>
+
+    <!-- Bootstrap 5 JS bundle (needed for collapsible navbar) -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script>
+        const PLACEHOLDER = '/media/player-placeholder.svg';
+        const leagueId = new URLSearchParams(window.location.search).get('league');
+
+        let locked = false;
+        let activeFilters = new URLSearchParams();
+
+        function esc(str) {
+            return String(str).replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
+        // Page for the league this team belongs to.
+        function leagueUrl() {
+            return `/league?id=${encodeURIComponent(leagueId)}`;
+        }
+
+        function setMessage(text, kind) {
+            const el = document.getElementById('action-message');
+            el.textContent = text;
+            el.className = 'form-message mb-2' + (kind ? ' is-' + kind : '');
+        }
+
+        function block(message, linkText, linkHref) {
+            document.getElementById('editor').classList.add('d-none');
+            document.getElementById('blocked').classList.remove('d-none');
+            document.getElementById('blocked-message').textContent = message;
+            const link = document.getElementById('blocked-link');
+            link.textContent = linkText;
+            link.href = linkHref;
+        }
+
+        // Image with a silhouette fallback if the URL is missing or fails to load.
+        function avatar(url, cls) {
+            const src = url || PLACEHOLDER;
+            const placeholderClass = url ? '' : ' is-placeholder';
+            return `<img class="${cls}${placeholderClass}" src="${esc(src)}" alt="" loading="lazy"
+                         referrerpolicy="no-referrer"
+                         onerror="this.onerror=null;this.src='${PLACEHOLDER}';this.classList.add('is-placeholder')">`;
+        }
+
+        function renderTeam(view) {
+            locked = view.locked;
+            document.getElementById('team-subtitle').innerHTML =
+                `<a href="${leagueUrl()}">${esc(view.league_name)}</a> \u00b7 ${esc(view.team_name)}`;
+            document.getElementById('locked-note').classList.toggle('d-none', !view.locked);
+
+            document.getElementById('team-row').innerHTML = view.slots.map(s => `
+                <div class="roster-slot">
+                    <div class="roster-role">${esc(s.label)}</div>
+                    ${avatar(s.image_url, 'roster-avatar')}
+                    <div class="roster-name${s.handle ? '' : ' is-empty'}">${s.handle ? esc(s.handle) : 'Unselected'}</div>
+                </div>`).join('');
+        }
+
+        function fillRegions(regions) {
+            const select = document.getElementById('f-region');
+            if (select.options.length > 1) return; // already filled
+            select.insertAdjacentHTML('beforeend',
+                regions.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join(''));
+        }
+
+        function actionCell(p) {
+            if (p.drafted_by) {
+                return `<span class="drafted-by">Drafted by ${esc(p.drafted_by)}</span>`;
+            }
+            // A player already on your team can move between their position and Sub,
+            // so only the button for the spot they already hold is grayed out.
+            const title = locked ? 'title="This league has started."' : '';
+            const offMain = (locked || p.my_slot === p.position) ? 'disabled' : '';
+            const offSub = (locked || p.my_slot === 'Sub') ? 'disabled' : '';
+            return `
+                <button type="button" class="btn btn-accent btn-sm" ${offMain} ${title}
+                        data-id="${p.player_id}" data-slot="${esc(p.position)}">Draft ${esc(p.position_label)}</button>
+                <button type="button" class="btn btn-outline-accent btn-sm" ${offSub} ${title}
+                        data-id="${p.player_id}" data-slot="Sub">Draft Sub</button>`;
+        }
+
+        function readFilters() {
+            const p = new URLSearchParams();
+            const name = document.getElementById('f-name').value.trim();
+            if (name) {
+                // A name search overrides position and region.
+                p.set('name', name);
+                return p;
+            }
+            const position = document.getElementById('f-position').value;
+            const region = document.getElementById('f-region').value;
+            if (position) p.set('position', position);
+            if (region) p.set('region', region);
+            return p;
+        }
+
+        function showPlayersState(text, isError) {
+            document.getElementById('players-body').innerHTML =
+                `<tr><td colspan="4" class="state-cell${isError ? ' is-error' : ''}">${esc(text)}</td></tr>`;
+        }
+
+        async function loadPlayers() {
+            try {
+                const res = await fetch(`/api/leagues/${encodeURIComponent(leagueId)}/players?${activeFilters}`);
+                const data = await res.json();
+                if (!res.ok) { showPlayersState(data.error || 'Error loading players.', true); return; }
+                if (!data.length) { showPlayersState('No players match your search.', false); return; }
+
+                document.getElementById('players-body').innerHTML = data.map(p => `
+                    <tr>
+                        <td>
+                            <div class="player-cell">
+                                ${avatar(p.image_url, 'player-avatar')}
+                                <strong>${esc(p.handle)}</strong>
+                            </div>
+                        </td>
+                        <td>${esc(p.position_label)}</td>
+                        <td>${esc(p.pro_team)}</td>
+                        <td><div class="draft-actions">${actionCell(p)}</div></td>
+                    </tr>`).join('');
+            } catch (err) {
+                showPlayersState('Error loading players.', true);
+            }
+        }
+
+        async function draft(btn) {
+            setMessage('', '');
+            document.querySelectorAll('.draft-actions button').forEach(b => b.disabled = true);
+            try {
+                const res = await fetch(`/api/leagues/${encodeURIComponent(leagueId)}/team/draft`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ player_id: Number(btn.dataset.id), slot: btn.dataset.slot }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    renderTeam(data);
+                    setMessage('Player drafted.', 'success');
+                } else {
+                    setMessage(data.error || 'Could not draft that player.', 'error');
+                }
+            } catch (err) {
+                setMessage('Network error. Please try again.', 'error');
+            }
+            // Refresh either way: someone else may have drafted the player meanwhile.
+            loadPlayers();
+        }
+
+        async function init() {
+            if (!leagueId || !/^\d+$/.test(leagueId)) {
+                block('No league selected.', 'My Leagues', '/my-leagues');
+                return;
+            }
+            const user = await FL.getCurrentUser();
+            if (!user) {
+                block('Log in to edit your team.', 'Log In', '/login');
+                return;
+            }
+
+            try {
+                const res = await fetch(`/api/leagues/${leagueId}/team`);
+                const data = await res.json();
+                if (!res.ok) {
+                    block(data.error ? data.error.charAt(0).toUpperCase() + data.error.slice(1) + '.' : 'Could not load your team.',
+                          'My Leagues', '/my-leagues');
+                    return;
+                }
+                document.getElementById('editor').classList.remove('d-none');
+                const returnBtn = document.getElementById('return-btn');
+                returnBtn.href = leagueUrl();
+                returnBtn.classList.remove('d-none');
+                renderTeam(data);
+                fillRegions(data.regions);
+                loadPlayers();
+            } catch (err) {
+                block('Could not load your team.', 'My Leagues', '/my-leagues');
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('filter-form').addEventListener('submit', e => {
+                e.preventDefault();
+                activeFilters = readFilters();
+                loadPlayers();
+            });
+            document.getElementById('players-body').addEventListener('click', e => {
+                const btn = e.target.closest('button[data-slot]');
+                if (btn && !btn.disabled) draft(btn);
+            });
+            init();
+        });
+    </script>
+</body>
+</html>

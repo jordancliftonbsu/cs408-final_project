@@ -614,3 +614,153 @@ footer a:hover {
 .modal-dark .modal-footer {
     border-color: var(--border-color);
 }
+
+/* -------------------------------------------------------------------------
+   My Leagues: active league cards + team lineup
+   ------------------------------------------------------------------------- */
+.active-league {
+    padding: 1.5rem;
+}
+
+.active-league-title {
+    font-size: clamp(1.6rem, 4vw, 2.25rem);
+    font-weight: 800;
+    margin-bottom: 0.25rem;
+}
+
+.active-league-standing {
+    font-size: 1.15rem;
+    color: var(--text-primary);
+}
+
+.active-league-standing strong {
+    color: var(--accent-link);
+}
+
+/* Five equal columns: Top, Jungle, Mid, ADC, Support (left to right) */
+.roster-row {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 1.25rem 0;
+}
+
+.roster-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    min-width: 0;
+    padding: 0.6rem 0.4rem;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+}
+
+/* A sub that is subbed in stands out from the starters */
+.roster-slot.is-sub {
+    border-color: var(--accent-primary);
+    box-shadow: 0 0 10px var(--accent-glow);
+}
+
+.roster-role {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 0.4rem;
+}
+
+.roster-slot.is-sub .roster-role {
+    color: var(--accent-link);
+}
+
+.roster-avatar {
+    width: 100%;
+    max-width: 88px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    object-fit: cover;
+    background-color: var(--bg-elevated);
+    border: 2px solid var(--border-color);
+}
+
+/* Placeholder when a slot is empty or an image fails to load */
+.roster-avatar-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-faint);
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.roster-name {
+    margin-top: 0.4rem;
+    max-width: 100%;
+    font-weight: 600;
+    font-size: 0.95rem;
+    overflow-wrap: anywhere;
+}
+
+.roster-name.is-empty {
+    color: var(--text-faint);
+    font-weight: 400;
+}
+
+@media (max-width: 575.98px) {
+    .roster-row {
+        gap: 0.4rem;
+    }
+
+    .roster-slot {
+        padding: 0.4rem 0.2rem;
+    }
+
+    .roster-role {
+        font-size: 0.6rem;
+        letter-spacing: 0.02em;
+    }
+
+    .roster-name {
+        font-size: 0.75rem;
+    }
+}
+
+/* -------------------------------------------------------------------------
+   Edit Team page
+   ------------------------------------------------------------------------- */
+/* Six columns: Top, Jungle, Mid, ADC, Support, Sub */
+.roster-row.roster-row-6 {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* Silhouette shown for an unselected position */
+.roster-avatar.is-placeholder {
+    opacity: 0.85;
+}
+
+/* Right-aligned draft buttons in the player results table */
+.draft-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.drafted-by {
+    color: var(--text-muted);
+    font-style: italic;
+    white-space: nowrap;
+}
+
+/* Unavailable draft buttons are grayed out (player already on your team, or
+   the league has started). */
+.draft-actions .btn:disabled {
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-color);
+    color: var(--text-faint);
+    opacity: 1;
+    box-shadow: none;
+}

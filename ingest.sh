@@ -7,6 +7,10 @@
 # while we wait, this script streams the server's live logs (via journalctl)
 # in the background and prints elapsed-time heartbeats.
 #
+# After the match stats are imported, the server also looks up a Leaguepedia
+# portrait (pro_players.image_url) for every player that does not have one yet,
+# so newly added players get their image as part of this same run.
+#
 # Environment overrides:
 #   INGEST_URL     full URL to POST to   (default http://localhost:8080/admin/stats/update)
 #   SERVICE_NAME   systemd unit to tail  (default fantasylol)
@@ -22,6 +26,7 @@ SERVICE_NAME="${SERVICE_NAME:-fantasylol}"
 # --- Up-front warning --------------------------------------------------------
 echo "=================================================================="
 echo "==> Triggering live data ingestion via FantasyLoL Admin API..."
+echo "    (Also fetches Leaguepedia images for any newly added players.)"
 echo "    Target: ${INGEST_URL}"
 echo ""
 echo "    WARNING: This may take SEVERAL MINUTES to complete."

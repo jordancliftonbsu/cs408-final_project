@@ -46,10 +46,10 @@ func InitDB() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to execute schema.sql: %w", err)
 	}
 
-	// Migrate databases created before leagues.password_hash / end_date existed
+	// Migrate databases created before columns that were added later (see columnMigrations)
 	// (CREATE TABLE IF NOT EXISTS does not add columns to existing tables).
-	if err := ensureLeagueColumns(db); err != nil {
-		return nil, fmt.Errorf("failed to migrate leagues table: %w", err)
+	if err := ensureColumns(db); err != nil {
+		return nil, fmt.Errorf("failed to migrate schema: %w", err)
 	}
 
 	// Seed demo data (INSERT OR IGNORE — safe to re-run, never overwrites)
@@ -98,6 +98,7 @@ func setupRoutes(db *sql.DB) *http.ServeMux {
 	// League Endpoints
 	leaguesHandler := &LeaguesHandler{DB: db, Auth: authHandler}
 	mux.HandleFunc("/api/leagues/mine", leaguesHandler.MyLeaguesHandler)
+	mux.HandleFunc("/api/leagues/mine/active", leaguesHandler.ActiveLeaguesHandler)
 	mux.HandleFunc("/api/leagues", leaguesHandler.LeaguesCollectionHandler) // GET search, POST create
 	mux.HandleFunc("/api/leagues/", leaguesHandler.LeagueItemHandler)       // GET/PUT /api/leagues/{id}
 
@@ -141,9 +142,13 @@ func setupRoutes(db *sql.DB) *http.ServeMux {
 	mux.HandleFunc("/create-league", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edit-league", http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("/edit-team", comingSoonHandler("Edit Team"))
+	mux.HandleFunc("/edit-team", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "./public/edit-team.html")
+	})
 	mux.HandleFunc("/pro-player-search", comingSoonHandler("Pro Player Search"))
-	mux.HandleFunc("/my-leagues", comingSoonHandler("My Leagues"))
+	mux.HandleFunc("/my-leagues", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "./public/my-leagues.html")
+	})
 
 	// Static File Server
 	// Mounted at "/" so it serves index.html for the root and any other

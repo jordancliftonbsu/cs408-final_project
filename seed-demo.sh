@@ -6,8 +6,9 @@
 #
 #   ./seed-demo.sh
 #
-# Adds 16 demo users (demo01..demo16, password "demopass1") and 23 leagues
-# (public/private, full, started, concluded, upcoming) with start dates relative to today.
+# Adds 16 demo users (demo01..demo16, password "demopass1") and 23 leagues, with rosters and
+# points for teams in started leagues (public/private, full, started, concluded, upcoming).
+# Dates are relative to today.
 # Safe to re-run: existing leagues/users are matched by name and skipped.
 #
 # Environment overrides:
@@ -37,8 +38,8 @@ if [ ! -f "${DB_PATH}" ]; then
     echo "       Start the service once so it creates the database, or set DB_PATH." >&2
     exit 1
 fi
-if ! sqlite3 "${DB_PATH}" "SELECT password_hash FROM leagues LIMIT 1;" >/dev/null 2>&1; then
-    echo "ERROR: ${DB_PATH} doesn't have the current leagues schema." >&2
+if ! sqlite3 "${DB_PATH}" "SELECT password_hash, end_date FROM leagues LIMIT 1; SELECT subbed_in_for FROM roster_slots LIMIT 1;" >/dev/null 2>&1; then
+    echo "ERROR: ${DB_PATH} doesn't have the current schema." >&2
     echo "       Deploy the latest version and restart the service first." >&2
     exit 1
 fi

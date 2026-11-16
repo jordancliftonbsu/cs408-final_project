@@ -69,6 +69,13 @@ curl -X POST http://localhost:8080/admin/stats/update
 ```
 Replace localhost with live URL if running on a server
 
+Ingestion also fetches a Leaguepedia portrait (`pro_players.image_url`) for every player
+that does not have one yet, so newly added players get their image automatically. To run
+only the image step on its own (it never overwrites existing images):
+```
+go run ./cmd/fetch-player-images            # add -dry-run to preview
+```
+
 #### Automatic ingestion
 In `.env` set `INGEST_REMOTE=` to true for automatic ingestion. This will run at 3am UTC
 while server is running.

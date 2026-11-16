@@ -89,47 +89,30 @@ func (h *LeaguesHandler) MyLeaguesHandler(w http.ResponseWriter, r *http.Request
 // Migration
 // ---------------------------------------------------------------------------
 
-// leagueColumnMigrations lists columns added to leagues after its first
+// columnMigrations lists columns added to existing tables after their first
 // release. CREATE TABLE IF NOT EXISTS does not alter existing tables, so each
 // is added here when missing.
-var leagueColumnMigrations = []struct{ name, ddl string }{
-	{"password_hash", `ALTER TABLE leagues ADD COLUMN password_hash VARCHAR(255)`},
-	{"end_date", `ALTER TABLE leagues ADD COLUMN end_date DATE`},
+var columnMigrations = []struct{ table, column, ddl string }{
+	{"leagues", "password_hash", `ALTER TABLE leagues ADD COLUMN password_hash VARCHAR(255)`},
+	{"leagues", "end_date", `ALTER TABLE leagues ADD COLUMN end_date DATE`},
+	{"roster_slots", "subbed_in_for", `ALTER TABLE roster_slots ADD COLUMN subbed_in_for VARCHAR(50)`},
 }
 
-// ensureLeagueColumns adds any missing columns from leagueColumnMigrations to
-// the leagues table. It is a no-op when they all exist.
-func ensureLeagueColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(leagues)`)
-	if err != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for rows.Next() {
-		var (
-			cid         int
-			name, typ   string
-			notnull, pk int
-			dflt        sql.NullString
-		)
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+// ensureColumns adds any missing columns from columnMigrations. It is a no-op
+// when they all exist.
+func ensureColumns(db *sql.DB) error {
+	for _, m := range columnMigrations {
+		var n int
+		if err := db.QueryRow(
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, m.table, m.column,
+		).Scan(&n); err != nil {
+			return fmt.Errorf("checking %s.%s: %w", m.table, m.column, err)
 		}
-		have[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	for _, m := range leagueColumnMigrations {
-		if have[m.name] {
+		if n > 0 {
 			continue
 		}
 		if _, err := db.Exec(m.ddl); err != nil {
-			return fmt.Errorf("adding leagues.%s: %w", m.name, err)
+			return fmt.Errorf("adding %s.%s: %w", m.table, m.column, err)
 		}
 	}
 	return nil
@@ -224,7 +207,10 @@ func escapeLike(s string) string {
 }
 
 // searchLeagues handles GET /api/leagues.
-// Query params: page, id, name, privacy (public|private), open_slots=1, not_started=1.
+// Query params: page, id, name, privacy (public|private), open_slots=1, not_started=1,
+// include_concluded=1, mine=1 (only leagues the logged-in user owns or has joined;
+// add exclude_active=1 to drop the ones they are actively playing in;
+// requires login and ignores the other filters).
 // When id is supplied, every other filter is ignored.
 func (h *LeaguesHandler) searchLeagues(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -239,12 +225,36 @@ func (h *LeaguesHandler) searchLeagues(w http.ResponseWriter, r *http.Request) {
 		page = n
 	}
 
+	// Current user (0 when logged out matches no rows) to flag joined leagues.
+	var viewerID int64
+	if u, err := h.Auth.userFromSession(r); err != nil {
+		log.Printf("[LEAGUES ERROR] session lookup failed: %v", err)
+	} else if u != nil {
+		viewerID = u.UserID
+	}
+
 	var (
 		conds []string
 		args  []any
 	)
 
-	if idStr := strings.TrimSpace(q.Get("id")); idStr != "" {
+	if q.Get("mine") == "1" {
+		// My Leagues: only leagues the user owns or has a team in. No other
+		// filters apply, and concluded leagues are included.
+		if viewerID == 0 {
+			writeError(w, http.StatusUnauthorized, "not logged in")
+			return
+		}
+		conds = append(conds, "(l.commissioner_id = ? OR EXISTS (SELECT 1 FROM fantasy_teams t WHERE t.league_id = l.league_id AND t.user_id = ?))")
+		args = append(args, viewerID, viewerID)
+		if q.Get("exclude_active") == "1" {
+			// Leaves out leagues shown in the "active" section: ones the user has a
+			// team in that have started and not yet concluded.
+			conds = append(conds, "NOT (EXISTS (SELECT 1 FROM fantasy_teams t WHERE t.league_id = l.league_id AND t.user_id = ?) "+
+				"AND "+activeLeagueSQL+")")
+			args = append(args, viewerID)
+		}
+	} else if idStr := strings.TrimSpace(q.Get("id")); idStr != "" {
 		id, err := strconv.ParseInt(idStr, 10, 64)
 		if err != nil || id < 1 {
 			writeError(w, http.StatusBadRequest, "league ID must be a positive number")
@@ -289,14 +299,6 @@ func (h *LeaguesHandler) searchLeagues(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[LEAGUES ERROR] count failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not load leagues")
 		return
-	}
-
-	// Current user (0 when logged out matches no rows) to flag joined leagues.
-	var viewerID int64
-	if u, err := h.Auth.userFromSession(r); err != nil {
-		log.Printf("[LEAGUES ERROR] session lookup failed: %v", err)
-	} else if u != nil {
-		viewerID = u.UserID
 	}
 
 	listArgs := append([]any{viewerID, viewerID}, args...)
@@ -494,6 +496,8 @@ func (h *LeaguesHandler) LeagueItemHandler(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		h.kickMember(w, r, id, uid)
+	case h.teamRoute(w, r, id, parts):
+		// handled: GET /team, GET /players, POST /team/draft
 	case len(parts) == 2 && parts[1] == "join" && r.Method == http.MethodPost:
 		h.joinLeague(w, r, id)
 	case len(parts) == 2 && parts[1] == "leave" && r.Method == http.MethodPost:
@@ -851,4 +855,163 @@ func (h *LeaguesHandler) leaveLeague(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "left"})
+}
+
+// ---------------------------------------------------------------------------
+// Active leagues for the logged-in user (My Leagues page)
+// ---------------------------------------------------------------------------
+
+// activeLeagueSQL is true for a league that has started and not yet concluded.
+const activeLeagueSQL = `(l.start_date IS NOT NULL AND l.start_date <= date('now','localtime')
+	AND (l.end_date IS NULL OR l.end_date >= date('now','localtime')))`
+
+// rosterOrder is the left-to-right order of the team display, with the label
+// shown above each player.
+var rosterOrder = []struct{ Role, Label string }{
+	{"Top", "Top"},
+	{"Jungle", "Jungle"},
+	{"Mid", "Mid"},
+	{"Bot", "ADC"},
+	{"Support", "Support"},
+}
+
+// rosterPlayer is one position in the user's lineup.
+type rosterPlayer struct {
+	Slot     string `json:"slot"`   // position this card occupies (Top, Jungle, ...)
+	Label    string `json:"label"`  // text above the image: the role, or "Sub"
+	Handle   string `json:"handle"` // empty when the slot has no player
+	ProTeam  string `json:"pro_team"`
+	ImageURL string `json:"image_url"`
+	IsSub    bool   `json:"is_sub"`
+}
+
+// activeLeague is one ongoing league the user has a team in.
+type activeLeague struct {
+	LeagueID    int64          `json:"league_id"`
+	Name        string         `json:"name"`
+	TeamName    string         `json:"team_name"`
+	Place       int            `json:"place"`
+	TotalTeams  int            `json:"total_teams"`
+	TotalPoints float64        `json:"total_points"`
+	EndDate     string         `json:"end_date"`
+	DaysLeft    *int           `json:"days_left"` // nil when the league has no end date
+	Roster      []rosterPlayer `json:"roster"`
+}
+
+// ActiveLeaguesHandler handles GET /api/leagues/mine/active.
+// Returns the leagues that have started and not yet ended in which the logged
+// in user has a team, soonest-ending first, with their standing and lineup.
+func (h *LeaguesHandler) ActiveLeaguesHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	user := h.requireUser(w, r)
+	if user == nil {
+		return
+	}
+
+	rows, err := h.DB.Query(`
+		SELECT l.league_id, l.name, t.team_id, t.team_name, t.total_points,
+		       COALESCE(l.end_date, ''),
+		       CASE WHEN l.end_date IS NULL THEN NULL
+		            ELSE CAST(julianday(l.end_date) - julianday(date('now','localtime')) AS INTEGER) END,
+		       1 + (SELECT COUNT(*) FROM fantasy_teams o
+		            WHERE o.league_id = l.league_id AND o.total_points > t.total_points),
+		       (SELECT COUNT(*) FROM fantasy_teams o WHERE o.league_id = l.league_id)
+		FROM fantasy_teams t
+		JOIN leagues l ON l.league_id = t.league_id
+		WHERE t.user_id = ? AND `+activeLeagueSQL+`
+		ORDER BY l.end_date IS NULL, l.end_date ASC, l.league_id ASC`, user.UserID)
+	if err != nil {
+		log.Printf("[LEAGUES ERROR] active leagues query failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not load leagues")
+		return
+	}
+	defer rows.Close()
+
+	leagues := make([]activeLeague, 0)
+	teamIDs := make([]int64, 0)
+	for rows.Next() {
+		var (
+			al     activeLeague
+			teamID int64
+		)
+		if err := rows.Scan(&al.LeagueID, &al.Name, &teamID, &al.TeamName, &al.TotalPoints,
+			&al.EndDate, &al.DaysLeft, &al.Place, &al.TotalTeams); err != nil {
+			log.Printf("[LEAGUES ERROR] active leagues scan failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not load leagues")
+			return
+		}
+		leagues = append(leagues, al)
+		teamIDs = append(teamIDs, teamID)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("[LEAGUES ERROR] active leagues rows failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not load leagues")
+		return
+	}
+	rows.Close()
+
+	for i := range leagues {
+		roster, err := h.loadRoster(teamIDs[i])
+		if err != nil {
+			log.Printf("[LEAGUES ERROR] roster query failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not load leagues")
+			return
+		}
+		leagues[i].Roster = roster
+	}
+	writeJSON(w, http.StatusOK, leagues)
+}
+
+// loadRoster builds the five-position lineup for a team. A sub that is subbed
+// in takes the place of the starter it replaced and is labelled "Sub"; a sub
+// on the bench is not shown. Positions with no player come back with an empty
+// handle so the page can render a placeholder.
+func (h *LeaguesHandler) loadRoster(teamID int64) ([]rosterPlayer, error) {
+	rows, err := h.DB.Query(`
+		SELECT r.role, COALESCE(r.subbed_in_for, ''), p.handle, p.pro_team, COALESCE(p.image_url, '')
+		FROM roster_slots r
+		JOIN pro_players p ON p.player_id = r.player_id
+		WHERE r.team_id = ?`, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	byRole := map[string]rosterPlayer{}
+	var sub *rosterPlayer
+	subFor := ""
+	for rows.Next() {
+		var role, replaces string
+		var p rosterPlayer
+		if err := rows.Scan(&role, &replaces, &p.Handle, &p.ProTeam, &p.ImageURL); err != nil {
+			return nil, err
+		}
+		if role == "Sub" {
+			p.IsSub, p.Label = true, "Sub"
+			sub, subFor = &p, replaces
+			continue
+		}
+		byRole[role] = p
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	roster := make([]rosterPlayer, 0, len(rosterOrder))
+	for _, pos := range rosterOrder {
+		p, ok := byRole[pos.Role]
+		if !ok {
+			p = rosterPlayer{}
+		}
+		p.Slot, p.Label = pos.Role, pos.Label
+		if sub != nil && subFor == pos.Role {
+			p = *sub
+			p.Slot, p.Label = pos.Role, "Sub"
+		}
+		roster = append(roster, p)
+	}
+	return roster, nil
 }

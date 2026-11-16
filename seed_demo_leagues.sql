@@ -106,3 +106,92 @@ JOIN users u ON u.username LIKE 'demo__'
 WHERE NOT EXISTS (
     SELECT 1 FROM fantasy_teams t WHERE t.league_id = l.league_id AND t.user_id = u.user_id
 );
+
+-- -----------------------------------------------------------------------------
+-- Rosters and points for demo teams in leagues that have started (these show
+-- up on the My Leagues "active" cards). Requires pro_players from seed.sql.
+-- Each team gets one starter per position plus a Sub; roughly a third of the
+-- subs are subbed in for one of the starters. Points are made-up demo values.
+-- Only teams that have no roster yet are touched, so re-running is safe.
+-- -----------------------------------------------------------------------------
+WITH demo_teams AS (
+    SELECT t.team_id
+    FROM fantasy_teams t
+    JOIN users u   ON u.user_id = t.user_id AND u.username LIKE 'demo__'
+    JOIN leagues l ON l.league_id = t.league_id
+    WHERE l.start_date <= date('now', 'localtime')
+      AND NOT EXISTS (SELECT 1 FROM roster_slots r WHERE r.team_id = t.team_id)
+),
+ranked AS (
+    SELECT player_id, role,
+           ROW_NUMBER() OVER (PARTITION BY role ORDER BY player_id) AS rn,
+           COUNT(*)     OVER (PARTITION BY role)                    AS n
+    FROM pro_players
+    WHERE role IN ('Top', 'Jungle', 'Mid', 'Bot', 'Support')
+)
+INSERT INTO roster_slots (team_id, player_id, role, subbed_in_for)
+SELECT d.team_id, r.player_id, r.role, NULL
+FROM demo_teams d
+JOIN ranked r ON r.rn = (d.team_id % r.n) + 1
+UNION ALL
+SELECT d.team_id, r.player_id, 'Sub',
+       CASE WHEN d.team_id % 3 = 0
+            THEN CASE (d.team_id / 3) % 5
+                     WHEN 0 THEN 'Top' WHEN 1 THEN 'Jungle' WHEN 2 THEN 'Mid'
+                     WHEN 3 THEN 'Bot' ELSE 'Support' END
+       END
+FROM demo_teams d
+JOIN ranked r ON r.role = CASE d.team_id % 5
+                              WHEN 0 THEN 'Top' WHEN 1 THEN 'Jungle' WHEN 2 THEN 'Mid'
+                              WHEN 3 THEN 'Bot' ELSE 'Support' END
+             AND r.rn = ((d.team_id + 9) % r.n) + 1;
+
+UPDATE fantasy_teams
+SET total_points = 100 + ((team_id * 7919) % 4000) / 10.0
+WHERE total_points = 0
+  AND user_id IN (SELECT user_id FROM users WHERE username LIKE 'demo__')
+  AND league_id IN (SELECT league_id FROM leagues WHERE start_date <= date('now', 'localtime'));
+
+-- -----------------------------------------------------------------------------
+-- Full rosters for a few other demo teams in leagues that have NOT started yet,
+-- so the Edit Team page shows "Drafted by demoXX" next to working buttons when
+-- logged in as demo01. demo01's own teams are left alone. Each targeted team
+-- gets five starters plus a Sub (not subbed in), and no player is used twice in
+-- a league: players already drafted in the league are skipped.
+-- Only teams without a roster are touched, so re-running is safe.
+-- -----------------------------------------------------------------------------
+WITH targets AS (
+    SELECT t.team_id, t.league_id,
+           ROW_NUMBER() OVER (PARTITION BY t.league_id ORDER BY t.user_id) - 1 AS idx
+    FROM fantasy_teams t
+    JOIN leagues l ON l.league_id = t.league_id
+    JOIN users u   ON u.user_id = t.user_id
+    WHERE l.name IN ('Faker Fan Club', 'Summoners Rift Elite', 'Rift Rivals')
+      AND l.start_date > date('now', 'localtime')
+      AND u.username IN ('demo02', 'demo03', 'demo04')
+      AND NOT EXISTS (SELECT 1 FROM roster_slots r WHERE r.team_id = t.team_id)
+),
+avail AS (
+    SELECT l.league_id, p.player_id, p.role,
+           ROW_NUMBER() OVER (PARTITION BY l.league_id, p.role ORDER BY p.player_id) AS rn
+    FROM leagues l
+    CROSS JOIN pro_players p
+    WHERE l.league_id IN (SELECT league_id FROM targets)
+      AND p.role IN ('Top', 'Jungle', 'Mid', 'Bot', 'Support')
+      AND NOT EXISTS (
+          SELECT 1 FROM roster_slots r
+          JOIN fantasy_teams ft ON ft.team_id = r.team_id
+          WHERE ft.league_id = l.league_id AND r.player_id = p.player_id)
+)
+INSERT INTO roster_slots (team_id, player_id, role, subbed_in_for)
+SELECT tg.team_id, a.player_id, a.role, NULL
+FROM targets tg
+JOIN avail a ON a.league_id = tg.league_id AND a.rn = tg.idx + 1
+UNION ALL
+SELECT tg.team_id, a.player_id, 'Sub', NULL
+FROM targets tg
+JOIN avail a ON a.league_id = tg.league_id
+            AND a.role = CASE tg.idx % 5
+                             WHEN 0 THEN 'Top' WHEN 1 THEN 'Jungle' WHEN 2 THEN 'Mid'
+                             WHEN 3 THEN 'Bot' ELSE 'Support' END
+            AND a.rn = tg.idx + 4;

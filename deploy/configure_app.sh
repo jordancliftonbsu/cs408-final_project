@@ -63,6 +63,13 @@ scp "${PROJECT_ROOT}"/*.go "$EC2_HOST":/home/ubuntu/fantasylol/ 2>/dev/null || t
 if [ -d "${PROJECT_ROOT}/scoring" ]; then
     scp -r "${PROJECT_ROOT}/scoring" "$EC2_HOST":/home/ubuntu/fantasylol/
 fi
+# playerimages is imported by admin.go (ingestion); cmd/ holds the standalone
+# fetch-player-images tool. Both are needed for `go mod tidy` to resolve imports.
+for d in playerimages cmd; do
+    if [ -d "${PROJECT_ROOT}/${d}" ]; then
+        scp -r "${PROJECT_ROOT}/${d}" "$EC2_HOST":/home/ubuntu/fantasylol/
+    fi
+done
 
 # Runtime data files — the app reads these at startup via relative paths.
 # schema.sql and seed.sql are REQUIRED: InitDB() applies the schema and seeds

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 
+	"fantasylol/playerimages"
 	"fantasylol/scoring"
 )
 
@@ -76,6 +77,11 @@ func TriggerLiveIngestion(db *sql.DB) error {
 			allSucceeded = false
 		}
 	}
+
+	// Newly ingested players have no portrait yet. Fill them in now, reusing the
+	// authenticated bot session. This is best-effort: a failure here is logged
+	// but never fails the ingestion or blocks last_stats_update.
+	fillMissingPlayerImages(db, bot)
 
 	// Only advance the timestamp when every region completed without error.
 	// A partial failure leaves last_stats_update unchanged so the next run
@@ -267,4 +273,19 @@ func SimulateStatsHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
+}
+
+// fillMissingPlayerImages looks up a Leaguepedia portrait for every pro player
+// that still has no image_url (typically players added by this ingestion run).
+// Players that already have an image are skipped, so this is cheap when
+// nothing is new. Errors are logged, never returned.
+func fillMissingPlayerImages(db *sql.DB, bot *BotClient) {
+	log.Println("[INGEST] Fetching images for players without one...")
+	res, err := playerimages.FillMissing(db, &playerimages.Client{HTTP: bot.HTTPClient}, 0, false)
+	if err != nil {
+		log.Printf("[INGEST WARNING] Player image lookup failed: %v", err)
+		return
+	}
+	log.Printf("[INGEST] Player images: %d updated, %d not found, %d failed (of %d missing)",
+		res.Updated, res.NotFound, res.Failed, res.Total)
 }

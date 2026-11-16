@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS roster_slots (
     roster_id INTEGER PRIMARY KEY AUTOINCREMENT,
     team_id INTEGER NOT NULL,
     player_id INTEGER NOT NULL,
-    role VARCHAR(50) NOT NULL,
+    role VARCHAR(50) NOT NULL,             -- Top, Jungle, Mid, Bot, Support (starters) or Sub (the bench player)
+    subbed_in_for VARCHAR(50),             -- Sub row only: role of the starter it currently replaces; NULL = on the bench
     FOREIGN KEY (team_id) REFERENCES fantasy_teams(team_id),
     FOREIGN KEY (player_id) REFERENCES pro_players(player_id)
 );
