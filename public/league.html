@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FantasyLoL - League</title>
+
+    <!-- Bootstrap 5 CSS CDN (base framework) -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <!-- Shared custom dark theme (must load after Bootstrap) -->
+    <link href="/css/styles.css" rel="stylesheet">
+
+    <!-- Shared header/footer loader -->
+    <script src="/js/layout.js" defer></script>
+</head>
+<body class="min-vh-100 d-flex flex-column">
+
+    <div data-include="header"></div>
+
+    <main class="container py-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+            <h1 class="mb-0" id="league-title">League</h1>
+            <a class="btn btn-outline-accent" href="/my-leagues">My Leagues</a>
+        </div>
+        <p class="text-muted mb-3" id="league-subtitle">&nbsp;</p>
+
+        <!-- Shown instead of the page when the league can't be viewed -->
+        <div class="card-dark panel-empty d-none" id="blocked">
+            <p class="mb-3" id="blocked-message"></p>
+            <a class="btn btn-accent" href="/leagues-search">Find Leagues</a>
+        </div>
+
+        <div id="league-content" class="d-none">
+            <!-- The viewer's own team (members only) -->
+            <section class="card-dark p-3 p-md-4 mb-4 d-none" id="team-section" aria-labelledby="team-heading">
+                <h2 class="section-heading h4 mb-0" id="team-heading">Your Team</h2>
+                <div class="text-muted" id="team-name"></div>
+                <div class="form-message mt-2" id="action-message" role="status"></div>
+                <div class="roster-row roster-row-6" id="team-row"></div>
+                <a class="btn btn-accent d-none" id="edit-team-btn" href="/edit-team">Edit Team</a>
+            </section>
+
+            <section aria-labelledby="leaderboard-heading">
+                <h2 class="section-heading h4" id="leaderboard-heading">League Leaderboard</h2>
+                <div class="table-responsive">
+                    <table class="stats-table is-striped mt-0">
+                        <thead>
+                            <tr>
+                                <th>Place</th>
+                                <th>User</th>
+                                <th>Points</th>
+                                <th>Team</th>
+                            </tr>
+                        </thead>
+                        <tbody id="leaderboard-body" aria-live="polite">
+                            <tr><td colspan="4" class="state-cell">Loading leaderboard...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <div data-include="footer"></div>
+
+    <!-- Bootstrap 5 JS bundle (needed for collapsible navbar) -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script>
+        const leagueId = new URLSearchParams(window.location.search).get('id');
+        let myEntry = null;
+
+        const esc = (str) => FL.esc(str);
+
+        function setMessage(text, kind) {
+            const el = document.getElementById('action-message');
+            el.textContent = text;
+            el.className = 'form-message mt-2' + (kind ? ' is-' + kind : '');
+        }
+
+        function block(message) {
+            document.getElementById('league-content').classList.add('d-none');
+            document.getElementById('blocked').classList.remove('d-none');
+            document.getElementById('blocked-message').textContent = message;
+        }
+        const avatar = (url, cls) => FL.avatar(url, cls);
+
+        function formatDate(iso) {
+            const [y, m, d] = iso.split('-').map(Number);
+            return new Date(y, m - 1, d).toLocaleDateString(undefined,
+                { year: 'numeric', month: 'long', day: 'numeric' });
+        }
+
+        function buttonFor(p, entry, concluded) {
+            const off = concluded ? 'disabled' : '';
+            const benchHasPlayer = !!entry.lineup[5].handle;
+            if (p.slot === 'Sub') {
+                // Bench card: when the sub is in, this is the starter it replaced.
+                if (!entry.subbed_in_for) return '';
+                return `<button type="button" class="btn btn-outline-accent btn-sm roster-action" ${off}
+                                data-action="out">Put ${esc(p.handle || 'starter')} back in</button>`;
+            }
+            // Starter cards: swap the bench sub in. Only possible while the sub is benched.
+            const unavailable = concluded || entry.subbed_in_for || !benchHasPlayer || !p.handle;
+            const title = !benchHasPlayer ? 'title="You have no sub drafted."'
+                : entry.subbed_in_for ? 'title="Your sub is already in."' : '';
+            return `<button type="button" class="btn btn-accent btn-sm roster-action" ${unavailable ? 'disabled' : ''} ${title}
+                            data-action="in" data-slot="${esc(p.slot)}">Sub in</button>`;
+        }
+
+        function renderTeam(entry, concluded) {
+            document.getElementById('team-name').textContent = entry.team_name;
+            document.getElementById('team-row').innerHTML = entry.lineup.map(p => `
+                <div class="d-flex flex-column">
+                    <div class="roster-slot${p.is_sub ? ' is-sub' : ''}">
+                        <div class="roster-role">${esc(p.is_sub && p.active ? p.label + ' (Sub)' : p.label)}</div>
+                        ${avatar(p.image_url, 'roster-avatar')}
+                        <div class="roster-name${p.handle ? '' : ' is-empty'}">${p.handle ? esc(p.handle) : 'Unselected'}</div>
+                    </div>
+                    ${buttonFor(p, entry, concluded)}
+                </div>`).join('');
+        }
+
+        function miniPlayer(p) {
+            return `
+                <div class="mini-player${p.active ? ' is-active' : ''}" title="${esc(p.label)}: ${esc(p.handle || 'Unselected')}${p.active ? ' (active)' : ''}">
+                    <div class="mini-role">${esc(p.label)}</div>
+                    ${avatar(p.image_url, 'mini-avatar')}
+                    <div class="mini-name">${p.handle ? esc(p.handle) : '&mdash;'}</div>
+                </div>`;
+        }
+
+        function renderLeaderboard(entries) {
+            const body = document.getElementById('leaderboard-body');
+            if (!entries.length) {
+                body.innerHTML = '<tr><td colspan="4" class="state-cell">No one has joined this league yet.</td></tr>';
+                return;
+            }
+            body.innerHTML = entries.map(e => `
+                <tr${e.is_me ? ' class="is-me"' : ''}>
+                    <td class="place-col">${e.place}</td>
+                    <td><strong>${esc(e.username)}</strong><div class="text-muted small">${esc(e.team_name)}</div></td>
+                    <td class="fp-col">${e.points.toFixed(1)}</td>
+                    <td><div class="mini-roster">${e.lineup.map(miniPlayer).join('')}</div></td>
+                </tr>`).join('');
+        }
+
+        async function load() {
+            if (!leagueId || !/^\d+$/.test(leagueId)) { block('No league selected.'); return; }
+            try {
+                const res = await fetch(`/api/leagues/${leagueId}/leaderboard`);
+                const data = await res.json();
+                if (!res.ok) {
+                    block(data.error ? data.error.charAt(0).toUpperCase() + data.error.slice(1) + '.' : 'Could not load the league.');
+                    return;
+                }
+                document.title = `FantasyLoL - ${data.name}`;
+                document.getElementById('league-title').textContent = data.name;
+                const dates = data.start_date
+                    ? `${formatDate(data.start_date)}${data.end_date ? ' \u2013 ' + formatDate(data.end_date) : ''}`
+                    : 'Dates not set';
+                const status = data.concluded ? 'Concluded' : data.started ? 'In progress' : 'Not started';
+                document.getElementById('league-subtitle').textContent = `${dates} \u00b7 ${status}`;
+                document.getElementById('league-content').classList.remove('d-none');
+                document.getElementById('blocked').classList.add('d-none');
+
+                myEntry = data.leaderboard.find(e => e.is_me) || null;
+                const teamSection = document.getElementById('team-section');
+                teamSection.classList.toggle('d-none', !myEntry);
+                if (myEntry) renderTeam(myEntry, data.concluded);
+                const editBtn = document.getElementById('edit-team-btn');
+                editBtn.classList.toggle('d-none', !(myEntry && data.can_edit));
+                editBtn.href = `/edit-team?league=${encodeURIComponent(leagueId)}`;
+
+                renderLeaderboard(data.leaderboard);
+            } catch (err) {
+                block('Could not load the league.');
+            }
+        }
+
+        async function swap(btn) {
+            setMessage('', '');
+            document.querySelectorAll('#team-row button').forEach(b => b.disabled = true);
+            const payload = { action: btn.dataset.action };
+            if (btn.dataset.slot) payload.slot = btn.dataset.slot;
+            try {
+                const res = await fetch(`/api/leagues/${leagueId}/team/sub`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) setMessage(data.error || 'Could not swap players.', 'error');
+            } catch (err) {
+                setMessage('Network error. Please try again.', 'error');
+            }
+            await load();
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('team-row').addEventListener('click', e => {
+                const btn = e.target.closest('button[data-action]');
+                if (btn && !btn.disabled) swap(btn);
+            });
+            load();
+        });
+    </script>
+</body>
+</html>

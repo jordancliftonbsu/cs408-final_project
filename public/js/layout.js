@@ -17,6 +17,12 @@
  * It also exposes a small shared helper on window.FL:
  *   - FL.getCurrentUser(): Promise<user|null>  (cached per page load)
  *   - FL.logout(): Promise<void>               (clears session, reloads)
+ *   - FL.esc(text): string                     (HTML-escape before using in innerHTML)
+ *   - FL.avatar(url, cls): string              (<img> with silhouette fallback)
+ *
+ * Page scripts run before this deferred file, so they must only call FL.* from
+ * functions that run later (event handlers, DOMContentLoaded), e.g.
+ *   const esc = (s) => FL.esc(s);
  */
 (function () {
   const PARTIALS = {
@@ -79,6 +85,18 @@
       "'": "&#39;",
     }[c]));
   }
+
+  // Player image with a silhouette fallback if the URL is missing or fails to load.
+  const PLACEHOLDER = "/media/player-placeholder.svg";
+  function avatar(url, cls) {
+    const placeholderClass = url ? "" : " is-placeholder";
+    return `<img class="${cls}${placeholderClass}" src="${esc(url || PLACEHOLDER)}" alt="" loading="lazy"
+                 referrerpolicy="no-referrer"
+                 onerror="this.onerror=null;this.src='${PLACEHOLDER}';this.classList.add('is-placeholder')">`;
+  }
+
+  // Expose after the helpers above are defined.
+  Object.assign(window.FL, { esc, avatar });
 
   // Swap the navbar auth slot based on the current session.
   async function updateNavAuth() {

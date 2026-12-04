@@ -86,39 +86,6 @@ func (h *LeaguesHandler) MyLeaguesHandler(w http.ResponseWriter, r *http.Request
 }
 
 // ---------------------------------------------------------------------------
-// Migration
-// ---------------------------------------------------------------------------
-
-// columnMigrations lists columns added to existing tables after their first
-// release. CREATE TABLE IF NOT EXISTS does not alter existing tables, so each
-// is added here when missing.
-var columnMigrations = []struct{ table, column, ddl string }{
-	{"leagues", "password_hash", `ALTER TABLE leagues ADD COLUMN password_hash VARCHAR(255)`},
-	{"leagues", "end_date", `ALTER TABLE leagues ADD COLUMN end_date DATE`},
-	{"roster_slots", "subbed_in_for", `ALTER TABLE roster_slots ADD COLUMN subbed_in_for VARCHAR(50)`},
-}
-
-// ensureColumns adds any missing columns from columnMigrations. It is a no-op
-// when they all exist.
-func ensureColumns(db *sql.DB) error {
-	for _, m := range columnMigrations {
-		var n int
-		if err := db.QueryRow(
-			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, m.table, m.column,
-		).Scan(&n); err != nil {
-			return fmt.Errorf("checking %s.%s: %w", m.table, m.column, err)
-		}
-		if n > 0 {
-			continue
-		}
-		if _, err := db.Exec(m.ddl); err != nil {
-			return fmt.Errorf("adding %s.%s: %w", m.table, m.column, err)
-		}
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
@@ -410,6 +377,10 @@ func (h *LeaguesHandler) createLeague(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !startsAfterToday(req.StartDate) {
+		writeError(w, http.StatusBadRequest, errStartNotFuture.Error())
+		return
+	}
 
 	privacy, hash := "Public", ""
 	if req.Password != "" {
@@ -516,6 +487,10 @@ func deleteTeamsTx(tx *sql.Tx, leagueID int64, userID int64) error {
 	if userID != 0 {
 		filter, args = " AND user_id = ?", append(args, userID)
 	}
+	if _, err := tx.Exec(`DELETE FROM team_stat_points WHERE team_id IN
+		(SELECT team_id FROM fantasy_teams WHERE league_id = ?`+filter+`)`, args...); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM roster_slots WHERE team_id IN
 		(SELECT team_id FROM fantasy_teams WHERE league_id = ?`+filter+`)`, args...); err != nil {
 		return err
@@ -544,69 +519,6 @@ func (h *LeaguesHandler) deleteLeague(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
-}
-
-// kickMember handles DELETE /api/leagues/{id}/members/{userId} (owner only).
-// The owner cannot be kicked; transfer ownership first.
-func (h *LeaguesHandler) kickMember(w http.ResponseWriter, r *http.Request, id, userID int64) {
-	d, ok := h.loadOwnedLeague(w, r, id)
-	if !ok {
-		return
-	}
-	if userID == d.OwnerID {
-		writeError(w, http.StatusBadRequest, "the owner can't be kicked; transfer ownership first")
-		return
-	}
-	tx, err := h.DB.Begin()
-	if err == nil {
-		defer tx.Rollback()
-		if err = deleteTeamsTx(tx, id, userID); err == nil {
-			err = tx.Commit()
-		}
-	}
-	if err != nil {
-		log.Printf("[LEAGUES ERROR] kick failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not remove member")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "removed"})
-}
-
-// transferLeague handles POST /api/leagues/{id}/transfer with {"user_id": N}.
-// The new owner must already be a member of the league.
-func (h *LeaguesHandler) transferLeague(w http.ResponseWriter, r *http.Request, id int64) {
-	d, ok := h.loadOwnedLeague(w, r, id)
-	if !ok {
-		return
-	}
-	var req struct {
-		UserID int64 `json:"user_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.UserID < 1 {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if req.UserID == d.OwnerID {
-		writeError(w, http.StatusBadRequest, "you already own this league")
-		return
-	}
-	var n int
-	if err := h.DB.QueryRow(`SELECT COUNT(*) FROM fantasy_teams WHERE league_id = ? AND user_id = ?`,
-		id, req.UserID).Scan(&n); err != nil {
-		log.Printf("[LEAGUES ERROR] transfer lookup failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not transfer league")
-		return
-	}
-	if n == 0 {
-		writeError(w, http.StatusBadRequest, "new owner must be a member of the league")
-		return
-	}
-	if _, err := h.DB.Exec(`UPDATE leagues SET commissioner_id = ? WHERE league_id = ?`, req.UserID, id); err != nil {
-		log.Printf("[LEAGUES ERROR] transfer failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not transfer league")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]int64{"league_id": id})
 }
 
 // loadOwnedLeague loads a league for editing. It writes the error response and
@@ -708,6 +620,10 @@ func (h *LeaguesHandler) updateLeague(w http.ResponseWriter, r *http.Request, id
 		writeJSON(w, http.StatusOK, map[string]int64{"league_id": id})
 		return
 	}
+	if !startsAfterToday(req.StartDate) {
+		writeError(w, http.StatusBadRequest, errStartNotFuture.Error())
+		return
+	}
 	if req.MaxTeams < current.TeamCount {
 		writeError(w, http.StatusBadRequest,
 			fmt.Sprintf("max teams cannot be lower than the %d teams already in the league", current.TeamCount))
@@ -739,141 +655,12 @@ func (h *LeaguesHandler) updateLeague(w http.ResponseWriter, r *http.Request, id
 }
 
 // ---------------------------------------------------------------------------
-// Join / leave
-// ---------------------------------------------------------------------------
-
-// joinLeague handles POST /api/leagues/{id}/join with {"password": "..."}.
-// Public leagues need no password. Fails if already joined or the league is full.
-func (h *LeaguesHandler) joinLeague(w http.ResponseWriter, r *http.Request, id int64) {
-	user := h.requireUser(w, r)
-	if user == nil {
-		return
-	}
-	var req struct {
-		Password string `json:"password"`
-	}
-	// An empty body is fine for public leagues.
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("[LEAGUES ERROR] begin failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not join league")
-		return
-	}
-	defer tx.Rollback()
-
-	var (
-		maxTeams, teams, mine int
-		hash                  sql.NullString
-		started               bool
-	)
-	err = tx.QueryRow(`
-		SELECT l.max_teams, l.password_hash,
-		       (SELECT COUNT(*) FROM fantasy_teams t WHERE t.league_id = l.league_id),
-		       (SELECT COUNT(*) FROM fantasy_teams t WHERE t.league_id = l.league_id AND t.user_id = ?)
-		       ,COALESCE(l.start_date, '9999-12-31') <= date('now','localtime')
-		FROM leagues l WHERE l.league_id = ?`, user.UserID, id,
-	).Scan(&maxTeams, &hash, &teams, &mine, &started)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "league not found")
-		return
-	}
-	if err != nil {
-		log.Printf("[LEAGUES ERROR] join lookup failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not join league")
-		return
-	}
-	if mine > 0 {
-		writeError(w, http.StatusConflict, "you are already in this league")
-		return
-	}
-	if started {
-		writeError(w, http.StatusConflict, "this league has already started and is closed to new players")
-		return
-	}
-	if hash.Valid && hash.String != "" {
-		if bcrypt.CompareHashAndPassword([]byte(hash.String), []byte(req.Password)) != nil {
-			writeError(w, http.StatusForbidden, "incorrect league password")
-			return
-		}
-	}
-	if teams >= maxTeams {
-		writeError(w, http.StatusConflict, "this league is full")
-		return
-	}
-
-	if _, err := tx.Exec(
-		`INSERT INTO fantasy_teams (league_id, user_id, team_name) VALUES (?, ?, ?)`,
-		id, user.UserID, user.Username+"'s Team"); err != nil {
-		log.Printf("[LEAGUES ERROR] join insert failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not join league")
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		log.Printf("[LEAGUES ERROR] join commit failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not join league")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "joined"})
-}
-
-// leaveLeague handles POST /api/leagues/{id}/leave.
-// The owner can't leave; they must transfer ownership or delete the league.
-func (h *LeaguesHandler) leaveLeague(w http.ResponseWriter, r *http.Request, id int64) {
-	user := h.requireUser(w, r)
-	if user == nil {
-		return
-	}
-
-	var commissioner int64
-	err := h.DB.QueryRow(`SELECT commissioner_id FROM leagues WHERE league_id = ?`, id).Scan(&commissioner)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "league not found")
-		return
-	}
-	if err != nil {
-		log.Printf("[LEAGUES ERROR] leave lookup failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not leave league")
-		return
-	}
-	if commissioner == user.UserID {
-		writeError(w, http.StatusBadRequest, "the owner can't leave; transfer ownership or delete the league")
-		return
-	}
-
-	tx, err := h.DB.Begin()
-	if err == nil {
-		defer tx.Rollback()
-		if err = deleteTeamsTx(tx, id, user.UserID); err == nil {
-			err = tx.Commit()
-		}
-	}
-	if err != nil {
-		log.Printf("[LEAGUES ERROR] leave failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "could not leave league")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "left"})
-}
-
-// ---------------------------------------------------------------------------
 // Active leagues for the logged-in user (My Leagues page)
 // ---------------------------------------------------------------------------
 
 // activeLeagueSQL is true for a league that has started and not yet concluded.
 const activeLeagueSQL = `(l.start_date IS NOT NULL AND l.start_date <= date('now','localtime')
 	AND (l.end_date IS NULL OR l.end_date >= date('now','localtime')))`
-
-// rosterOrder is the left-to-right order of the team display, with the label
-// shown above each player.
-var rosterOrder = []struct{ Role, Label string }{
-	{"Top", "Top"},
-	{"Jungle", "Jungle"},
-	{"Mid", "Mid"},
-	{"Bot", "ADC"},
-	{"Support", "Support"},
-}
 
 // rosterPlayer is one position in the user's lineup.
 type rosterPlayer struct {
@@ -965,53 +752,33 @@ func (h *LeaguesHandler) ActiveLeaguesHandler(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, leagues)
 }
 
-// loadRoster builds the five-position lineup for a team. A sub that is subbed
-// in takes the place of the starter it replaced and is labelled "Sub"; a sub
-// on the bench is not shown. Positions with no player come back with an empty
-// handle so the page can render a placeholder.
+// loadRoster builds the five-position lineup shown on the My Leagues cards
+// from the team's full lineup (see loadLineup): a sub that is subbed in takes
+// the replaced starter's place and is labelled "Sub"; the bench is not shown.
 func (h *LeaguesHandler) loadRoster(teamID int64) ([]rosterPlayer, error) {
-	rows, err := h.DB.Query(`
-		SELECT r.role, COALESCE(r.subbed_in_for, ''), p.handle, p.pro_team, COALESCE(p.image_url, '')
-		FROM roster_slots r
-		JOIN pro_players p ON p.player_id = r.player_id
-		WHERE r.team_id = ?`, teamID)
+	lineup, _, err := h.loadLineup(teamID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	byRole := map[string]rosterPlayer{}
-	var sub *rosterPlayer
-	subFor := ""
-	for rows.Next() {
-		var role, replaces string
-		var p rosterPlayer
-		if err := rows.Scan(&role, &replaces, &p.Handle, &p.ProTeam, &p.ImageURL); err != nil {
-			return nil, err
+	roster := make([]rosterPlayer, 0, len(starterSlots))
+	for _, p := range lineup[:len(starterSlots)] {
+		rp := rosterPlayer{Slot: p.Slot, Label: p.Label, Handle: p.Handle,
+			ProTeam: p.ProTeam, ImageURL: p.ImageURL, IsSub: p.IsSub}
+		if p.IsSub {
+			rp.Label = "Sub"
 		}
-		if role == "Sub" {
-			p.IsSub, p.Label = true, "Sub"
-			sub, subFor = &p, replaces
-			continue
-		}
-		byRole[role] = p
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	roster := make([]rosterPlayer, 0, len(rosterOrder))
-	for _, pos := range rosterOrder {
-		p, ok := byRole[pos.Role]
-		if !ok {
-			p = rosterPlayer{}
-		}
-		p.Slot, p.Label = pos.Role, pos.Label
-		if sub != nil && subFor == pos.Role {
-			p = *sub
-			p.Slot, p.Label = pos.Role, "Sub"
-		}
-		roster = append(roster, p)
+		roster = append(roster, rp)
 	}
 	return roster, nil
+}
+
+// errStartNotFuture is returned when a league would start today or earlier.
+// Teams lock on the start date, so a league that starts today could never be
+// drafted and would be removed by enforceLeagueStart.
+var errStartNotFuture = errors.New("the start date must be after today")
+
+// startsAfterToday reports whether a YYYY-MM-DD start date is later than the
+// server's local date (the same "today" the rest of the app uses).
+func startsAfterToday(startDate string) bool {
+	return startDate > time.Now().Format(dateLayout)
 }

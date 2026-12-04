@@ -61,11 +61,10 @@
                     <div class="card card-dark h-100 p-4">
                         <h2 class="section-heading h4">Sitewide Leaderboard</h2>
                         <p class="text-muted">
-                            Top fantasy teams across all active league tournaments.
+                            The five highest-scoring fantasy teams across all public leagues.
                         </p>
-                        <div class="panel-empty">
-                            No active tournaments yet. Once leagues are underway,
-                            the highest-scoring fantasy teams will appear here.
+                        <div id="sitewide-body" aria-live="polite">
+                            <div class="panel-empty">Loading leaderboard...</div>
                         </div>
                     </div>
                 </div>
@@ -103,11 +102,7 @@
     <script>
         // Render the "My Leagues" panel based on the current session.
         // Uses FL.getCurrentUser() from /js/layout.js (shared, cached).
-        function escapeHtml(str) {
-            return String(str).replace(/[&<>"']/g, (c) => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            }[c]));
-        }
+        const escapeHtml = (str) => FL.esc(str);
 
         function renderLeagues(leagues) {
             if (!leagues.length) {
@@ -156,7 +151,32 @@
             }
         }
 
-        document.addEventListener('DOMContentLoaded', loadMyLeagues);
+        async function loadSitewide() {
+            const body = document.getElementById('sitewide-body');
+            try {
+                const res = await fetch('/api/leaderboard');
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Error');
+                if (!data.length) {
+                    body.innerHTML = `<div class="panel-empty">No teams yet. Once leagues are underway,
+                        the highest-scoring fantasy teams will appear here.</div>`;
+                    return;
+                }
+                body.innerHTML = `<div class="list-group list-group-flush">${data.map(e => `
+                    <a class="list-group-item list-group-item-action bg-transparent border-0 px-0 d-flex justify-content-between align-items-center"
+                       href="/league?id=${encodeURIComponent(e.league_id)}">
+                        <span>
+                            <strong class="text-accent">${e.place}. ${escapeHtml(e.team_name)}</strong><br>
+                            <small class="text-muted">${escapeHtml(e.username)} · ${escapeHtml(e.league_name)}</small>
+                        </span>
+                        <span class="fp-col">${e.points.toFixed(1)} pts</span>
+                    </a>`).join('')}</div>`;
+            } catch (err) {
+                body.innerHTML = `<div class="panel-empty text-red">Error loading the leaderboard.</div>`;
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => { loadMyLeagues(); loadSitewide(); });
     </script>
 </body>
 </html>

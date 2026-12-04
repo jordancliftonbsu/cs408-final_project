@@ -4,17 +4,26 @@
 # showing off the Leagues search page. Run it on the server AFTER deploying
 # (and after the service has started at least once so the schema exists).
 #
-#   ./seed-demo.sh
+#   ./seed-demo.sh            add the demo users and leagues (skips ones that exist)
+#   ./seed-demo.sh --reset    FIRST DELETE EVERY LEAGUE, TEAM AND ROSTER, then seed
 #
-# Adds 16 demo users (demo01..demo16, password "demopass1") and 23 leagues, with rosters and
-# points for teams in started leagues (public/private, full, started, concluded, upcoming).
-# Dates are relative to today.
-# Safe to re-run: existing leagues/users are matched by name and skipped.
+# Adds 16 demo users (demo01..demo16, password "demopass1") and 23 leagues that all
+# start before the Worlds 2026 Play-In (2026-10-15) and end 2027-01-01, with rosters
+# and points credited from the ingested games. Users, pro players and stats are never
+# touched. --reset first saves a copy of the database next to it (*.pre-reset.bak).
+# Without --reset it is safe to re-run: leagues/users are matched by name and skipped.
 #
 # Environment overrides:
 #   DB_PATH   SQLite file to seed (default: ./data/fantasylol.db next to this
 #             script, or DB_PATH from ./.env if set there)
 set -euo pipefail
+
+RESET=0
+case "${1:-}" in
+    "") ;;
+    --reset) RESET=1 ;;
+    *) echo "Usage: $0 [--reset]" >&2; exit 1 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SQL_FILE="${SCRIPT_DIR}/seed_demo_leagues.sql"
@@ -38,10 +47,27 @@ if [ ! -f "${DB_PATH}" ]; then
     echo "       Start the service once so it creates the database, or set DB_PATH." >&2
     exit 1
 fi
-if ! sqlite3 "${DB_PATH}" "SELECT password_hash, end_date FROM leagues LIMIT 1; SELECT subbed_in_for FROM roster_slots LIMIT 1;" >/dev/null 2>&1; then
+if ! sqlite3 "${DB_PATH}" "SELECT password_hash, end_date FROM leagues LIMIT 1; SELECT subbed_in_for FROM roster_slots LIMIT 1; SELECT points_awarded FROM pro_match_stats LIMIT 1; SELECT team_id FROM team_stat_points LIMIT 1;" >/dev/null 2>&1; then
     echo "ERROR: ${DB_PATH} doesn't have the current schema." >&2
     echo "       Deploy the latest version and restart the service first." >&2
     exit 1
+fi
+
+if [ "${RESET}" = "1" ]; then
+    BACKUP="${DB_PATH}.pre-reset.bak"
+    echo "==> Backing up ${DB_PATH} to ${BACKUP}..."
+    sqlite3 "${DB_PATH}" ".backup '${BACKUP}'"
+    echo "==> Clearing all leagues, teams, rosters and team points..."
+    sqlite3 "${DB_PATH}" <<'SQL'
+BEGIN;
+DELETE FROM team_stat_points;
+DELETE FROM roster_slots;
+DELETE FROM fantasy_teams;
+DELETE FROM leagues;
+-- Restart the IDs so the demo leagues are numbered from 1 again.
+DELETE FROM sqlite_sequence WHERE name IN ('team_stat_points', 'roster_slots', 'fantasy_teams', 'leagues');
+COMMIT;
+SQL
 fi
 
 echo "==> Seeding demo users and leagues into ${DB_PATH}..."

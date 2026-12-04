@@ -5,29 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 
 	"fantasylol/playerimages"
-	"fantasylol/scoring"
 )
 
 type AdminHandler struct {
 	DB *sql.DB
-}
-
-type PlayerStatView struct {
-	Handle        string  `json:"handle"`
-	ProTeam       string  `json:"pro_team"`
-	Role          string  `json:"role"`
-	Region        string  `json:"region"`
-	MatchDate     string  `json:"match_date"`
-	Kills         int     `json:"kills"`
-	Deaths        int     `json:"deaths"`
-	Assists       int     `json:"assists"`
-	CreepScore    int     `json:"creep_score"`
-	Win           int     `json:"win"`
-	FantasyPoints float64 `json:"fantasy_points"`
 }
 
 // TriggerLiveIngestion performs remote sync using Fandom bot credentials loaded from .env
@@ -82,6 +68,12 @@ func TriggerLiveIngestion(db *sql.DB) error {
 	// authenticated bot session. This is best-effort: a failure here is logged
 	// but never fails the ingestion or blocks last_stats_update.
 	fillMissingPlayerImages(db, bot)
+
+	// Credit the newly ingested games to the teams that have the players active
+	// right now. Done even after a partial failure so ingested games aren't missed.
+	if err := awardTeamPoints(db); err != nil {
+		log.Printf("[INGEST WARNING] Could not award team points: %v", err)
+	}
 
 	// Only advance the timestamp when every region completed without error.
 	// A partial failure leaves last_stats_update unchanged so the next run
@@ -213,68 +205,6 @@ func (h *AdminHandler) ResetStatsDateHandler(w http.ResponseWriter, r *http.Requ
 	w.Write([]byte(`{"status":"success","message":"Last stats update date reset to 2026-01-01"}`))
 }
 
-// CalculateLeaderboardHandler handles POST /admin/leaderboard/calculate
-func (h *AdminHandler) CalculateLeaderboardHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"status": "leaderboard recalculated"}`))
-}
-
-type SimulateResponse struct {
-	PlayerName  string  `json:"player_name"`
-	TotalPoints float64 `json:"total_points"`
-}
-
-// SimulateRequest represents the payload for POST /admin/stats/simulate
-type SimulateRequest struct {
-	PlayerName  string `json:"player_name"`
-	Kills       int    `json:"kills"`
-	Deaths      int    `json:"deaths"`
-	Assists     int    `json:"assists"`
-	CS          int    `json:"cs"`
-	TripleKills int    `json:"triple_kills"`
-	QuadraKills int    `json:"quadra_kills"`
-	PentaKills  int    `json:"penta_kills"`
-	Win         bool   `json:"win"`
-}
-
-// SimulateStatsHandler handles POST /admin/stats/simulate
-func SimulateStatsHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	var req SimulateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid JSON body", http.StatusBadRequest)
-		return
-	}
-
-	stats := scoring.PlayerStats{
-		Kills:       req.Kills,
-		Deaths:      req.Deaths,
-		Assists:     req.Assists,
-		CS:          req.CS,
-		TripleKills: req.TripleKills,
-		QuadraKills: req.QuadraKills,
-		PentaKills:  req.PentaKills,
-		Win:         req.Win,
-	}
-
-	resp := SimulateResponse{
-		PlayerName:  req.PlayerName,
-		TotalPoints: scoring.CalculateFantasyPoints(stats),
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
-}
-
 // fillMissingPlayerImages looks up a Leaguepedia portrait for every pro player
 // that still has no image_url (typically players added by this ingestion run).
 // Players that already have an image are skipped, so this is cheap when
@@ -288,4 +218,21 @@ func fillMissingPlayerImages(db *sql.DB, bot *BotClient) {
 	}
 	log.Printf("[INGEST] Player images: %d updated, %d not found, %d failed (of %d missing)",
 		res.Updated, res.NotFound, res.Failed, res.Total)
+}
+
+// localOnly restricts a handler to requests made from the server itself
+// (ingest.sh, curl on the box). Behind nginx every request reaches Go from
+// 127.0.0.1, so a request that carries proxy headers came from outside and is
+// rejected too.
+func localOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		ip := net.ParseIP(host)
+		proxied := r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "" || r.Header.Get("Forwarded") != ""
+		if err != nil || ip == nil || !ip.IsLoopback() || proxied {
+			http.Error(w, "forbidden: admin endpoints are only available from the server itself", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
 }

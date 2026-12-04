@@ -55,6 +55,12 @@ func InitDB() (*sql.DB, error) {
 	// Seed demo data (INSERT OR IGNORE — safe to re-run, never overwrites)
 	SeedData(db)
 
+	// Credit any stats inserted while the server was down (and backfill games
+	// that predate point tracking).
+	if err := awardTeamPoints(db); err != nil {
+		return nil, fmt.Errorf("failed to award team points: %w", err)
+	}
+
 	return db, nil
 }
 
@@ -88,6 +94,8 @@ func setupRoutes(db *sql.DB) *http.ServeMux {
 	authHandler := &AuthHandler{DB: db}
 
 	mux.HandleFunc("/api/stats", StatsAPIHandler(db))
+	mux.HandleFunc("/api/players", PlayersSearchHandler(db))
+	mux.HandleFunc("/api/leaderboard", SitewideLeaderboardHandler(db))
 
 	// Authentication Endpoints
 	mux.HandleFunc("/api/auth/register", authHandler.RegisterHandler)
@@ -113,41 +121,27 @@ func setupRoutes(db *sql.DB) *http.ServeMux {
 	})
 
 	// Admin Endpoints
-	mux.HandleFunc("/admin/stats/simulate", SimulateStatsHandler)
-	mux.HandleFunc("/admin/stats/update", adminHandler.UpdatePlayerStatsHandler)
-	mux.HandleFunc("/admin/stats/reset-date", adminHandler.ResetStatsDateHandler)
-	mux.HandleFunc("/admin/leaderboard/calculate", adminHandler.CalculateLeaderboardHandler)
+	mux.HandleFunc("/admin/stats/update", localOnly(adminHandler.UpdatePlayerStatsHandler))
+	mux.HandleFunc("/admin/stats/reset-date", localOnly(adminHandler.ResetStatsDateHandler))
 
-	// Page Routes
-	// These pages are not implemented yet. Each currently renders a shared
-	// "coming soon" placeholder.
-	//
-	// Exact-match patterns (no trailing slash) only match that precise path,
-	// so they take precedence over the "/" static file server below.
-	// Login / registration page (static file, served for the clean /login URL)
-	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "./public/login.html")
-	})
-
-	mux.HandleFunc("/leagues-search", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "./public/leagues.html")
-	})
-	mux.HandleFunc("/league", comingSoonHandler("League"))
-	// Create (/edit-league) and edit (/edit-league/{id}) share one page.
-	serveEditLeague := func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "./public/edit-league.html")
+	// Page Routes: clean URLs for the static pages in ./public. Exact-match
+	// patterns take precedence over the "/" static file server below.
+	servePage := func(file string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, "./public/"+file)
+		}
 	}
-	mux.HandleFunc("/edit-league", serveEditLeague)
-	mux.HandleFunc("/edit-league/", serveEditLeague)
+	mux.HandleFunc("/login", servePage("login.html"))
+	mux.HandleFunc("/leagues-search", servePage("leagues.html"))
+	mux.HandleFunc("/league", servePage("league.html"))
+	mux.HandleFunc("/my-leagues", servePage("my-leagues.html"))
+	mux.HandleFunc("/edit-team", servePage("edit-team.html"))
+	mux.HandleFunc("/pro-player-search", servePage("pro-players.html"))
+	// Create (/edit-league) and edit (/edit-league/{id}) share one page.
+	mux.HandleFunc("/edit-league", servePage("edit-league.html"))
+	mux.HandleFunc("/edit-league/", servePage("edit-league.html"))
 	mux.HandleFunc("/create-league", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/edit-league", http.StatusMovedPermanently)
-	})
-	mux.HandleFunc("/edit-team", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "./public/edit-team.html")
-	})
-	mux.HandleFunc("/pro-player-search", comingSoonHandler("Pro Player Search"))
-	mux.HandleFunc("/my-leagues", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "./public/my-leagues.html")
 	})
 
 	// Static File Server
@@ -157,66 +151,6 @@ func setupRoutes(db *sql.DB) *http.ServeMux {
 	mux.Handle("/", fs)
 
 	return mux
-}
-
-// comingSoonHandler returns an http.HandlerFunc that renders a simple
-// placeholder page for a not-yet-implemented route. The pageName is shown
-// to the user so it's clear which feature is pending.
-func comingSoonHandler(pageName string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>%s — Coming Soon | FantasyLoL</title>
-    <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            background: #0f1419;
-            color: #e6e6e6;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            margin: 0;
-            text-align: center;
-        }
-        .card {
-            padding: 2.5rem 3rem;
-            border: 1px solid #2a2f3a;
-            border-radius: 12px;
-            background: #161b22;
-            max-width: 480px;
-        }
-        h1 { margin: 0 0 0.5rem; font-size: 1.75rem; }
-        .badge {
-            display: inline-block;
-            margin-bottom: 1rem;
-            padding: 0.25rem 0.75rem;
-            border-radius: 999px;
-            background: #1f6feb;
-            color: #fff;
-            font-size: 0.8rem;
-            letter-spacing: 0.05em;
-            text-transform: uppercase;
-        }
-        p { color: #9da5b4; line-height: 1.5; }
-        a { color: #58a6ff; text-decoration: none; }
-        a:hover { text-decoration: underline; }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <span class="badge">Coming Soon</span>
-        <h1>%s</h1>
-        <p>This page is under construction and will be available soon.</p>
-        <p><a href="/">&larr; Back to home</a></p>
-    </div>
-</body>
-</html>`, pageName, pageName)
-	}
 }
 
 func main() {
@@ -229,6 +163,10 @@ func main() {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
 	defer db.Close()
+
+	// When a league starts, remove teams that are missing a player (see
+	// enforceLeagueStart). Runs now and then every minute.
+	go runStartChecks(db)
 
 	// --- Startup Ingestion Prompt ---
 	// The database is already seeded inside InitDB(). This prompt only runs
@@ -272,4 +210,39 @@ func main() {
 	if err := http.ListenAndServe(":"+port, mux); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Migration
+// ---------------------------------------------------------------------------
+
+// columnMigrations lists columns added to existing tables after their first
+// release. CREATE TABLE IF NOT EXISTS does not alter existing tables, so each
+// is added here when missing.
+var columnMigrations = []struct{ table, column, ddl string }{
+	{"leagues", "password_hash", `ALTER TABLE leagues ADD COLUMN password_hash VARCHAR(255)`},
+	{"leagues", "end_date", `ALTER TABLE leagues ADD COLUMN end_date DATE`},
+	{"roster_slots", "subbed_in_for", `ALTER TABLE roster_slots ADD COLUMN subbed_in_for VARCHAR(50)`},
+	{"pro_match_stats", "points_awarded", `ALTER TABLE pro_match_stats ADD COLUMN points_awarded INTEGER DEFAULT 0`},
+	{"leagues", "start_checked", `ALTER TABLE leagues ADD COLUMN start_checked INTEGER DEFAULT 0`},
+}
+
+// ensureColumns adds any missing columns from columnMigrations. It is a no-op
+// when they all exist.
+func ensureColumns(db *sql.DB) error {
+	for _, m := range columnMigrations {
+		var n int
+		if err := db.QueryRow(
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, m.table, m.column,
+		).Scan(&n); err != nil {
+			return fmt.Errorf("checking %s.%s: %w", m.table, m.column, err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := db.Exec(m.ddl); err != nil {
+			return fmt.Errorf("adding %s.%s: %w", m.table, m.column, err)
+		}
+	}
+	return nil
 }

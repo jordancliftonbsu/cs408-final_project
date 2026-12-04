@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"database/sql"
-	"net/http"
-	"net/http/httptest"
+	"net/url"
 	"os"
 	"testing"
 
+	"github.com/joho/godotenv"
 	_ "modernc.org/sqlite"
 )
 
@@ -79,29 +78,41 @@ func TestSystemSettingsTracker(t *testing.T) {
 	}
 }
 
-// TestAdminUpdateStatsIntegration verifies the HTTP admin route handler
-func TestAdminUpdateStatsIntegration(t *testing.T) {
+// TestFandomCredentials is a quick network check that the Fandom bot
+// credentials in .env work: it logs in and asks for a few recent tournaments.
+func TestFandomCredentials(t *testing.T) {
 	if testing.Short() {
-		t.Skip("skipping network integration test in short mode")
+		t.Skip("skipping network test in short mode")
 	}
 
-	db := SetupTestDB(t)
-	defer db.Close()
+	// Only main() loads .env, so load it here for the Fandom credentials.
+	_ = godotenv.Load()
+	username, botPass := os.Getenv("FANDOM_USERNAME"), os.Getenv("FANDOM_BOT_PASS")
+	if username == "" || botPass == "" {
+		t.Fatal("FANDOM_USERNAME or FANDOM_BOT_PASS is missing from .env")
+	}
 
-	adminHandler := &AdminHandler{DB: db}
-
-	payload := []byte(`{}`)
-	req, err := http.NewRequest(http.MethodPost, "/admin/stats/update", bytes.NewBuffer(payload))
+	bot, err := NewBotClient(leaguepediaAPI)
 	if err != nil {
-		t.Fatalf("failed to create request: %v", err)
+		t.Fatalf("failed to create bot client: %v", err)
+	}
+	if err := bot.Login(username, botPass); err != nil {
+		t.Fatalf("fandom login failed: %v", err)
 	}
 
-	rr := httptest.NewRecorder()
-	handler := http.HandlerFunc(adminHandler.UpdatePlayerStatsHandler)
+	params := url.Values{}
+	params.Set("action", "cargoquery")
+	params.Set("format", "json")
+	params.Set("tables", "Tournaments")
+	params.Set("fields", "Name, OverviewPage, DateStart")
+	params.Set("order_by", "DateStart DESC")
+	params.Set("limit", "5")
 
-	handler.ServeHTTP(rr, req)
-
-	if status := rr.Code; status != http.StatusOK {
-		t.Errorf("handler returned wrong status code: got %v want %v", status, http.StatusOK)
+	rows, err := bot.ExecuteCargoQuery(params)
+	if err != nil {
+		t.Fatalf("tournament query failed: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("expected at least one recent tournament, got none")
 	}
 }

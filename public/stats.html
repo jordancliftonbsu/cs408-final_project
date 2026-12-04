@@ -52,11 +52,7 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
     <script>
-        function esc(str) {
-            return String(str).replace(/[&<>"']/g, c => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            }[c]));
-        }
+        const esc = (str) => FL.esc(str);
 
         function formatDate(dateStr) {
             if (!dateStr) return 'N/A';
@@ -76,7 +72,7 @@
                     tbody.innerHTML = `
                         <tr>
                             <td colspan="9" class="state-cell">
-                                No match stats ingested yet. Trigger an update via <code>POST /admin/stats/update</code>.
+                                No match stats ingested yet. Run <code>./ingest.sh</code> on the server to import them.
                             </td>
                         </tr>`;
                     return;

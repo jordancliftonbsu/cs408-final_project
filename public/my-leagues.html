@@ -83,11 +83,7 @@
     <script src="/js/leagues-table.js"></script>
 
     <script>
-        function esc(str) {
-            return String(str).replace(/[&<>"']/g, c => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            }[c]));
-        }
+        const esc = (str) => FL.esc(str);
 
         // 1 -> 1st, 2 -> 2nd, 11 -> 11th, 23 -> 23rd
         function ordinal(n) {

@@ -114,6 +114,16 @@
         const msg = document.getElementById('form-message');
         const submitBtn = document.getElementById('submit-btn');
 
+        // Earliest allowed start date: tomorrow (local YYYY-MM-DD). The server
+        // checks this too, against its own date.
+        function tomorrow() {
+            const d = new Date();
+            d.setDate(d.getDate() + 1);
+            const pad = n => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        }
+        document.getElementById('start-date').min = tomorrow();
+
         function setMessage(text, kind) {
             msg.textContent = text;
             msg.className = 'form-message mb-2' + (kind ? ' is-' + kind : '');
@@ -171,11 +181,7 @@
         let ownerId = null;
         const membersMsg = document.getElementById('members-message');
 
-        function esc(str) {
-            return String(str).replace(/[&<>"']/g, c => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            }[c]));
-        }
+        const esc = (str) => FL.esc(str);
 
         function setMembersMessage(text, kind) {
             membersMsg.textContent = text;
@@ -262,6 +268,9 @@
             const endDate = document.getElementById('end-date').value;
             if (!name) { setMessage('Name is required.', 'error'); return; }
             if (!startDate) { setMessage('Please choose a start date.', 'error'); return; }
+            if (!document.getElementById('start-date').disabled && startDate < tomorrow()) {
+                setMessage('The start date must be after today.', 'error'); return;
+            }
             if (!endDate) { setMessage('Please choose an end date.', 'error'); return; }
             if (endDate < startDate) { setMessage("End date can't be before the start date.", 'error'); return; }
             if (!(maxTeams >= 2 && maxTeams <= 16)) { setMessage('Max teams must be between 2 and 16.', 'error'); return; }

@@ -1,6 +1,6 @@
 // Package playerimages looks up pro player portraits on Leaguepedia and fills
-// pro_players.image_url with them. It is shared by the live ingestion
-// (TriggerLiveIngestion) and the standalone cmd/fetch-player-images tool.
+// pro_players.image_url with them. It is used by the live ingestion
+// (TriggerLiveIngestion).
 package playerimages
 
 import (

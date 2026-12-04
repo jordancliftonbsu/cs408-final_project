@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS leagues (
     privacy VARCHAR(50) DEFAULT 'Public',
     password_hash VARCHAR(255),            -- bcrypt hash; NULL/empty = public league
     end_date DATE,                         -- last day of the league; NULL = no end date
+    start_checked INTEGER DEFAULT 0,       -- 1 once incomplete teams were removed at the start date
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (commissioner_id) REFERENCES users(user_id)
 );
@@ -72,8 +73,22 @@ CREATE TABLE IF NOT EXISTS pro_match_stats (
     assists INTEGER DEFAULT 0,
     creep_score INTEGER DEFAULT 0,
     fantasy_points REAL DEFAULT 0.0,
+    points_awarded INTEGER DEFAULT 0,      -- 1 once this game's points were credited to the teams that had the player active
     FOREIGN KEY (player_id) REFERENCES pro_players(player_id),
     UNIQUE (player_id, game_id)            -- prevent duplicate rows on re-ingestion
+);
+
+-- 6b. Team Stat Points Table
+--    Points credited to a fantasy team for one game, recorded when the game is
+--    ingested using the lineup that was active at that moment. Later sub swaps
+--    do not change it.
+CREATE TABLE IF NOT EXISTS team_stat_points (
+    team_id INTEGER NOT NULL,
+    stat_id INTEGER NOT NULL,
+    points REAL NOT NULL,
+    PRIMARY KEY (team_id, stat_id),
+    FOREIGN KEY (team_id) REFERENCES fantasy_teams(team_id),
+    FOREIGN KEY (stat_id) REFERENCES pro_match_stats(stat_id)
 );
 
 -- 7. System Settings Tracker Table

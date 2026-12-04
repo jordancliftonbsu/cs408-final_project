@@ -24,6 +24,9 @@ var teamSlots = []struct{ Role, Label string }{
 	{"Sub", "Sub"},
 }
 
+// starterSlots is the five starting positions, in display order.
+var starterSlots = teamSlots[:5]
+
 // positionLabel is the display name for a pro_players.role value.
 func positionLabel(role string) string {
 	if role == "Bot" {
@@ -195,7 +198,7 @@ func (h *LeaguesHandler) searchPlayers(w http.ResponseWriter, r *http.Request, l
 	} else {
 		if pos := q.Get("position"); pos != "" {
 			valid := false
-			for _, s := range teamSlots[:5] {
+			for _, s := range starterSlots {
 				if s.Role == pos {
 					valid = true
 				}
@@ -367,6 +370,12 @@ func (h *LeaguesHandler) draftPlayer(w http.ResponseWriter, r *http.Request, lea
 		writeError(w, http.StatusConflict, "that player has already been drafted by another team in this league")
 		return // deferred Rollback restores the slot we just cleared
 	}
+	// Any roster edit puts a subbed-in sub back on the bench.
+	if _, err := tx.Exec(`UPDATE roster_slots SET subbed_in_for = NULL WHERE team_id = ? AND role = 'Sub'`, ut.TeamID); err != nil {
+		log.Printf("[TEAM ERROR] sub reset failed: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not draft player")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("[TEAM ERROR] commit failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not draft player")
@@ -392,6 +401,10 @@ func (h *LeaguesHandler) teamRoute(w http.ResponseWriter, r *http.Request, id in
 		h.searchPlayers(w, r, id)
 	case len(parts) == 3 && parts[1] == "team" && parts[2] == "draft" && r.Method == http.MethodPost:
 		h.draftPlayer(w, r, id)
+	case len(parts) == 3 && parts[1] == "team" && parts[2] == "sub" && r.Method == http.MethodPost:
+		h.swapSub(w, r, id)
+	case len(parts) == 2 && parts[1] == "leaderboard" && r.Method == http.MethodGet:
+		h.leaderboard(w, r, id)
 	default:
 		return false
 	}

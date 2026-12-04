@@ -41,11 +41,7 @@
       </div>
     </div>`;
 
-  function esc(str) {
-    return String(str).replace(/[&<>"']/g, (c) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    }[c]));
-  }
+  const esc = (str) => FL.esc(str);
 
   function startsIn(days, concluded) {
     if (concluded) return "Concluded";
