@@ -67,8 +67,7 @@ go run .
 ```
 
 The site runs at http://localhost:8080. On startup the app creates
-`data/fantasylol.db` if needed, applies `schema.sql`, adds any columns that are
-missing from an older database, and loads the pro players from `seed.sql`.
+`data/fantasylol.db` if needed, applies `schema.sql`, and loads the pro players from `seed.sql`.
 Existing data is never overwritten.
 
 ### Environment variables (`.env`)
@@ -224,7 +223,7 @@ The database on the server is never replaced or reset by a deploy. Things to kno
 
 | Path | Contents |
 | --- | --- |
-| `main.go` | Database setup and migrations, routes, server startup. |
+| `main.go` | Database setup, routes, server startup. |
 | `auth.go` | Register, login, logout, sessions, JSON helpers. |
 | `leagues.go` | League search, create, edit, delete, My Leagues. |
 | `membership.go` | Join, leave, kick member, transfer ownership. |

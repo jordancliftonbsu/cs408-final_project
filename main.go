@@ -46,17 +46,10 @@ func InitDB() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to execute schema.sql: %w", err)
 	}
 
-	// Migrate databases created before columns that were added later (see columnMigrations)
-	// (CREATE TABLE IF NOT EXISTS does not add columns to existing tables).
-	if err := ensureColumns(db); err != nil {
-		return nil, fmt.Errorf("failed to migrate schema: %w", err)
-	}
-
 	// Seed demo data (INSERT OR IGNORE — safe to re-run, never overwrites)
 	SeedData(db)
 
-	// Credit any stats inserted while the server was down (and backfill games
-	// that predate point tracking).
+	// Credit any stats inserted while the server was down.
 	if err := awardTeamPoints(db); err != nil {
 		return nil, fmt.Errorf("failed to award team points: %w", err)
 	}
@@ -210,39 +203,4 @@ func main() {
 	if err := http.ListenAndServe(":"+port, mux); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Migration
-// ---------------------------------------------------------------------------
-
-// columnMigrations lists columns added to existing tables after their first
-// release. CREATE TABLE IF NOT EXISTS does not alter existing tables, so each
-// is added here when missing.
-var columnMigrations = []struct{ table, column, ddl string }{
-	{"leagues", "password_hash", `ALTER TABLE leagues ADD COLUMN password_hash VARCHAR(255)`},
-	{"leagues", "end_date", `ALTER TABLE leagues ADD COLUMN end_date DATE`},
-	{"roster_slots", "subbed_in_for", `ALTER TABLE roster_slots ADD COLUMN subbed_in_for VARCHAR(50)`},
-	{"pro_match_stats", "points_awarded", `ALTER TABLE pro_match_stats ADD COLUMN points_awarded INTEGER DEFAULT 0`},
-	{"leagues", "start_checked", `ALTER TABLE leagues ADD COLUMN start_checked INTEGER DEFAULT 0`},
-}
-
-// ensureColumns adds any missing columns from columnMigrations. It is a no-op
-// when they all exist.
-func ensureColumns(db *sql.DB) error {
-	for _, m := range columnMigrations {
-		var n int
-		if err := db.QueryRow(
-			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, m.table, m.column,
-		).Scan(&n); err != nil {
-			return fmt.Errorf("checking %s.%s: %w", m.table, m.column, err)
-		}
-		if n > 0 {
-			continue
-		}
-		if _, err := db.Exec(m.ddl); err != nil {
-			return fmt.Errorf("adding %s.%s: %w", m.table, m.column, err)
-		}
-	}
-	return nil
 }
